@@ -1055,6 +1055,17 @@
       "coverage_forward": 99.55,
       "date": "2026-12-17",
       "checked": "2026-12-18"
+    },
+    {
+      "pe": 23.13,
+      "forward_pe": 18.38,
+      "forward_pe_pct": 35.11,
+      "pe_history_date": "2026-12-18",
+      "forward_history_date": "2026-08-05",
+      "coverage_trailing": 87.98,
+      "coverage_forward": 99.53,
+      "date": "2026-12-18",
+      "checked": "2026-12-18"
     }
   ]
 }
