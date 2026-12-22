@@ -1079,13 +1079,13 @@
       "checked": "2026-12-22"
     },
     {
-      "pe": 22.55,
+      "pe": 22.43,
       "forward_pe": 18.2,
       "forward_pe_pct": 32.89,
       "pe_history_date": "2026-12-22",
       "forward_history_date": "2026-08-05",
-      "coverage_trailing": 88.04,
-      "coverage_forward": 99.53,
+      "coverage_trailing": 84.25,
+      "coverage_forward": 95.2,
       "date": "2026-12-22",
       "checked": "2026-12-22"
     }
