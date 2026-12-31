@@ -309,6 +309,35 @@ await els.btnAdd.listeners.click[els.btnAdd.listeners.click.length - 1]();
 await Promise.resolve(); await Promise.resolve();
 check('Gist 保存完整手填元数据', gistSaved.holdings[0].lots[2].buyFx, { value: 7.4, date: '2026-08-20', source: 'manual', status: 'manual' });
 
+console.log('\n=== 12. 持仓现价随实时行情，编辑中不重绘 ===');
+pf.setEditing(null);
+window.LIVE = { quote(code) { return code === 'sz159941' ? { price: 2.5 } : null; } };
+pf.setHoldings([{ code: 'sz159941', lots: [{ date: '2026-08-01', shares: 100, price: 2, fee: 0.2 }] }]);
+const liveRow = pf.computeRow(pf.getHoldings()[0]);
+check('实时现价参与持仓计算', liveRow.price, 2.5);
+check('实时价驱动市值', liveRow.marketValue, 250);
+check('实时价驱动浮盈(扣费)', liveRow.pnl.toFixed(2), '49.80');
+const liveSummary = pf.computeSummary();
+check('实时价驱动总市值', liveSummary.totalMV, 250);
+check('实时价驱动总盈亏', liveSummary.totalPnl.toFixed(2), '49.80');
+check('实时刷新入口已导出', typeof pf.refreshHoldingsLive, 'function');
+if (typeof pf.refreshHoldingsLive === 'function') {
+  pf.setEditing({ code: 'sz159941', lot: pf.getHoldings()[0].lots[0] });
+  els.pfTbody.innerHTML = '<tr data-draft="keep"></tr>';
+  pf.refreshHoldingsLive();
+  check('编辑中实时刷新不重绘表格', els.pfTbody.innerHTML, '<tr data-draft="keep"></tr>');
+  pf.setEditing(null);
+  pf.refreshHoldingsLive();
+  contains('非编辑态实时刷新持仓表', els.pfTbody.innerHTML, '¥2.500', true);
+  contains('非编辑态实时刷新总市值汇总', els.pfSummary.innerHTML, '¥250.00', true);
+}
+window.LIVE = { quote(code) { return code === 'sz159941' ? { price: 0 } : null; } };
+check('非法实时价回退日更价', pf.computeRow(pf.getHoldings()[0]).price, 1.5);
+window.LIVE = { quote() { throw new Error('bad quote'); } };
+check('实时源异常回退日更价', pf.computeRow(pf.getHoldings()[0]).price, 1.5);
+delete window.LIVE;
+check('无实时源时仍用日更价', pf.computeRow(pf.getHoldings()[0]).price, 1.5);
+
 console.log('\n' + (fail === 0 ? 'ALL PASS' : 'FAILED') + '  ' + pass + ' passed, ' + fail + ' failed\n');
 process.exitCode = fail === 0 ? 0 : 1;
 };

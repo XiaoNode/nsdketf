@@ -40,7 +40,7 @@ function makeEl(id) {
   return el;
 }
 
-function loadPage({ withChart }) {
+function loadPage({ withChart, initialStorage }) {
   const elCache = new Map();
   const documentStub = {
     head: makeEl('head'), body: makeEl('body'),
@@ -57,11 +57,12 @@ function loadPage({ withChart }) {
     createElement() { return makeEl(); },
     addEventListener() {},
   };
-  const storage = new Map();
+  const storage = new Map(Object.entries(initialStorage || {}));
   const sandbox = {
     document: documentStub,
     window: null,
     Chart: withChart ? function Chart() { return { destroy() {}, update() {}, resize() {} }; } : undefined,
+    TextDecoder,
     navigator: { userAgent: 'node-smoke' },
     location: { href: 'https://xiaonode.github.io/nsdketf/', reload() {} },
     console,
@@ -210,5 +211,138 @@ try {
 } catch (err) { check('场景 B 断言过程无异常', false, err.stack); }
 pageB.cleanup();
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+// ================= 场景 C：盘中实时行情叠加 =================
+console.log('\n=== C. 实时行情叠加（现价 / IOPV 溢价 / 降级）===');
+
+function liveQuoteBody(code, price, rate, iopv, nav, stamp) {
+  const fields = new Array(90).fill('');
+  fields[1] = 'Example ETF';
+  fields[2] = code.replace(/^(sh|sz)/, '');
+  fields[3] = String(price);
+  fields[30] = String(stamp);
+  fields[77] = String(rate);
+  fields[78] = String(iopv);
+  fields[81] = String(nav);
+  return `v_${code}="${fields.join('~')}";`;
+}
+function bjStampNow() {
+  const d = new Date(Date.now() + 8 * 3600000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
+}
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+async function runScenarioD() {
+  console.log('\n=== D. 我的持仓跟随实时行情 ===');
+  let pageD;
+  try {
+    const holdings = [{ code: 'sz159501', lots: [{ date: '2026-12-01', shares: 100, price: 2.0, fee: 0.2 }] }];
+    pageD = loadPage({
+      withChart: false,
+      initialStorage: {
+        nsdketf_gh_token: 'test-token',
+        nsdketf_holdings_cache: JSON.stringify(holdings),
+      },
+    });
+    const s = pageD.sandbox;
+    let asked = '';
+    let dBody = '';
+    s.fetch = async url => {
+      if (String(url).includes('qt.gtimg.cn')) {
+        asked = String(url);
+        return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(dBody, 'ascii') };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+    };
+    dBody = liveQuoteBody('sz159501', 2.5, 25, 2, 1.98, bjStampNow());
+    s.switchIndex('holdings');
+    await flush(); await flush();
+
+    check('持仓模式订阅到实时行情', asked.includes('sz159501'), asked);
+    const tableHtml = pageD.elCache.get('pfTbody').innerHTML;
+    const summaryHtml = pageD.elCache.get('pfSummary').innerHTML;
+    check('持仓表显示实时现价', tableHtml.includes('¥2.500'), tableHtml.slice(0, 240));
+    check('持仓表显示实时市值', tableHtml.includes('¥250.00'), tableHtml.slice(0, 240));
+    check('持仓表显示实时浮盈', tableHtml.includes('+¥49.80'), tableHtml.slice(0, 240));
+    check('持仓汇总显示实时总市值', summaryHtml.includes('¥250.00'), summaryHtml.slice(0, 240));
+    check('持仓汇总显示实时总盈亏', summaryHtml.includes('+¥49.80'), summaryHtml.slice(0, 240));
+  } catch (err) {
+    check('场景 D 运行无异常', false, err.stack);
+  }
+  if (pageD) pageD.cleanup();
+}
+
+(async () => {
+  let pageC;
+  try {
+    pageC = loadPage({ withChart: false });
+    check('实时行情脚本已加载（window.LIVE）', !!pageC.sandbox.LIVE);
+    if (!pageC.sandbox.LIVE) {
+      pageC.cleanup();
+      console.log(`\n${passed} passed, ${failed} failed`);
+      process.exit(1);
+    }
+    const s = pageC.sandbox;
+    const histPrice = pageC.probe("getLatestPrice('sz159501')");
+    const histPrem = pageC.probe("displayPremium('sz159501')");
+    const body = liveQuoteBody('sz159501', 2.5, 25, 2, 1.98, bjStampNow());
+    s.fetch = async url => {
+      if (String(url).includes('qt.gtimg.cn')) {
+        return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(body, 'ascii') };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+    };
+    s.LIVE.setGroup(['sz159501']);
+    await flush(); await flush();
+
+    check('侧边栏现价切换为实时价', pageC.probe("getLatestPrice('sz159501')") === 2.5,
+      pageC.probe("getLatestPrice('sz159501')"));
+    check('实时 IOPV 记录带 live 标记与时间',
+      pageC.probe("getLatestIopvRecord('sz159501').live === true && getLatestIopvRecord('sz159501').value === 25 && getLatestIopvRecord('sz159501').time === " +
+        JSON.stringify(bjStampNow().slice(8, 10) + ':' + bjStampNow().slice(10, 12) + ':' + bjStampNow().slice(12, 14))),
+      JSON.stringify(pageC.probe("getLatestIopvRecord('sz159501')")));
+    check('折溢价采用实时 IOPV 口径', pageC.probe("displayPremium('sz159501')") === 25,
+      pageC.probe("displayPremium('sz159501')"));
+    check('顶部数据时间标注实时来源与行情时间',
+      /实时 \d{2}:\d{2}:\d{2}（腾讯行情）/.test(pageC.elCache.get('updateTime').textContent),
+      pageC.elCache.get('updateTime').textContent);
+    const liveList = pageC.elCache.get('etfList');
+    check('侧边栏渲染实时价与实时溢价',
+      liveList.children.some(ch => /2\.500/.test(ch.innerHTML || '') && /\+25\.00%/.test(ch.innerHTML || '')),
+      (liveList.children[0] && liveList.children[0].innerHTML || '').slice(0, 160));
+
+    pageC.probe("currentTab='premium'");
+    s.renderPremiumTab();
+    s.refreshLiveView();
+    check('折溢价表 IOPV 单元格按实时值刷新',
+      pageC.elCache.get('liveIopv-sz159501').textContent === '+25.0000%',
+      pageC.elCache.get('liveIopv-sz159501').textContent);
+    check('折溢价表 IOPV 日期列标注实时',
+      /^实时 \d{2}:\d{2}:\d{2}$/.test(pageC.elCache.get('liveIopvDate-sz159501').textContent),
+      pageC.elCache.get('liveIopvDate-sz159501').textContent);
+
+    s.switchIndex('sp500');
+    await flush(); await flush();
+    check('切换指数后旧分组实时行情立即清除',
+      pageC.probe("LIVE.quote('sz159501')") === null);
+
+    s.fetch = async () => { throw new Error('network down'); };
+    s.switchIndex('ndx');
+    await flush(); await flush();
+    check('实时行情失败时现价回退到日更数据',
+      pageC.probe("getLatestPrice('sz159501')") === histPrice,
+      `${pageC.probe("getLatestPrice('sz159501')")} vs ${histPrice}`);
+    check('实时行情失败时溢价回退到日更数据',
+      pageC.probe("displayPremium('sz159501')") === histPrem,
+      `${pageC.probe("displayPremium('sz159501')")} vs ${histPrem}`);
+    check('实时行情失败未产生未处理异常', pageC.rejections.length === 0,
+      pageC.rejections.map(e => e && e.message).join('; '));
+    s.LIVE.setGroup([]);
+  } catch (err) {
+    check('场景 C 运行无异常', false, err.stack);
+  }
+  if (pageC) pageC.cleanup();
+  await runScenarioD();
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
