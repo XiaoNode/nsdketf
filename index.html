@@ -417,11 +417,13 @@ const INDEX_NAMES={ndx:'纳斯达克100',sp500:'标普500',us50:'美国50 (MSCI)
 const INDEX_TAGS={ndx:'NDX100',sp500:'SPX500',us50:'MSCI US50',djia:'DJIA',ndx_passive:'NDX PASSIVE'};
 const INDEX_SUBS={ndx:Object.keys(ETF_DATA).length+'只基金 · 近两年逐日数据 · 价格/净值/折溢价/费率',sp500:Object.keys(SP500_DATA).length+'只基金 · 近两年逐日数据 · 价格/净值/折溢价/费率',us50:Object.keys(US50_DATA).length+'只基金 · 近5个月逐日数据 · 价格/净值/折溢价/费率',djia:Object.keys(DJIA_DATA).length+'只基金 · 近5个月逐日数据 · 价格/净值/折溢价/费率',ndx_passive:Object.keys(NDX_PASSIVE_DATA).length+'只场外基金 · 净值/费率/申购状态/每日额度'};
 let ETF_DATA_ACTIVE=ETF_DATA;
+const HOLDINGS_LIVE_CODES=[...new Set([...Object.keys(ETF_DATA),...Object.keys(SP500_DATA),...Object.keys(US50_DATA),...Object.keys(DJIA_DATA)])];
 
 function switchIndex(idx){
   if(idx===currentIndex)return;
   if(window.FX)window.FX.dispose();
   currentIndex=idx;
+  if(window.LIVE)window.LIVE.setGroup(idx==='holdings'?HOLDINGS_LIVE_CODES:idx==='ndx_passive'?[]:Object.keys(INDEX_DATA[idx]));
   passiveSort={key:null,dir:1};
   passiveStatusFilter='all';
   document.querySelector('.container').classList.toggle('passive-mode',idx==='ndx_passive');
@@ -480,14 +482,23 @@ function filterByRange(arr,range){
 }
 function getLatestPremiumRecord(code){const a=ETF_DATA_ACTIVE[code].premium;return(!a||!a.length)?null:a[a.length-1];}
 function getLatestPremium(code){const r=getLatestPremiumRecord(code);return r===null?null:r.value;}
-function getLatestIopvRecord(code){const a=ETF_DATA_ACTIVE[code].iopv_premium;return(!a||!a.length)?null:a[a.length-1];}
+function getLatestIopvRecord(code){
+  const live=window.LIVE&&window.LIVE.quote?window.LIVE.quote(code):null;
+  if(live)return {date:live.date,value:live.premium,iopv:live.iopv,live:true,time:live.time};
+  const a=ETF_DATA_ACTIVE[code].iopv_premium;return(!a||!a.length)?null:a[a.length-1];
+}
 function getLatestIopv(code){const r=getLatestIopvRecord(code);return r===null?null:r.value;}
 function displayPremium(code){
   const iopv=getLatestIopvRecord(code);const nav=getLatestPremiumRecord(code);
+  if(iopv&&iopv.live)return iopv.value;
   if(iopv&&(!nav||iopv.date>=nav.date))return iopv.value;
   return nav?nav.value:null;
 }
-function getLatestPrice(code){const a=ETF_DATA_ACTIVE[code].price;return(!a||!a.length)?null:a[a.length-1].value;}
+function getLatestPrice(code){
+  const live=window.LIVE&&window.LIVE.quote?window.LIVE.quote(code):null;
+  if(live)return live.price;
+  const a=ETF_DATA_ACTIVE[code].price;return(!a||!a.length)?null:a[a.length-1].value;
+}
 function getLatestDate(key){
   let latest='';
   for(const code in ETF_DATA_ACTIVE){
@@ -502,7 +513,32 @@ function updateFreshness(){
   let s=isOtc?'数据截止: 净值 '+getLatestDate('nav'):'数据截止: 价格 '+getLatestDate('price')+' · 净值 '+getLatestDate('nav');
   if(!isOtc){const iopvLatest=getLatestDate('iopv_premium');if(iopvLatest&&iopvLatest!=='未知')s+=' · IOPV '+iopvLatest;}
   if(LAST_UPDATE_NOTE) s+=' · '+LAST_UPDATE_NOTE;
+  const liveNote=window.LIVE&&window.LIVE.note?window.LIVE.note():'';
+  if(liveNote)s+=' · '+liveNote;
   document.getElementById('updateTime').textContent=s;
+}
+// 实时行情每 15 秒只刷新侧边栏与折溢价表的 IOPV 单元格，不重绘图表（避免缩放/悬浮状态被重置）。
+function refreshLiveView(){
+  if(currentIndex==='ndx_passive')return;
+  if(currentIndex==='holdings'){
+    updateFreshness();
+    if(typeof window.refreshHoldingsLive==='function')window.refreshHoldingsLive();
+    return;
+  }
+  renderSidebar();
+  updateFreshness();
+  if(currentTab==='premium'){
+    ETF_CODES.forEach(code=>{
+      const rec=getLatestIopvRecord(code);
+      const val=document.getElementById('liveIopv-'+code);
+      if(val){
+        val.textContent=rec?(rec.value>0?'+':'')+rec.value.toFixed(4)+'%':'-';
+        val.className=premiumClass(rec?rec.value:null);
+      }
+      const dt=document.getElementById('liveIopvDate-'+code);
+      if(dt)dt.textContent=rec?(rec.live?'实时 '+(rec.time||''):rec.date):'-';
+    });
+  }
 }
 function premiumClass(v){if(v===null)return'zero-val';if(v>0.5)return'pos-val';if(v<-0.5)return'neg-val';return'zero-val';}
 function premiumBadgeClass(v){if(v===null)return'premium-zero';if(v>0.5)return'premium-pos';if(v<-0.5)return'premium-neg';return'premium-zero';}
@@ -562,7 +598,7 @@ function renderSidebar(){
     const shownPrem=(iopv!==null&&(!premRecord||iopvRecord.date>=premRecord.date))?iopv:prem;
     const extremeHtml=!isOtc&&!rankingExclusions.has(code)&&(shownPrem===highestPremium?'<span class="tag extreme-high">溢价最高</span>':shownPrem===lowestPremium?'<span class="tag extreme-low">溢价最低</span>':'');
     const premTitle=[];
-    if(iopv!==null)premTitle.push('IOPV口径(同券商App) '+(iopv>0?'+':'')+iopv.toFixed(2)+'% @'+iopvRecord.date);
+    if(iopv!==null)premTitle.push('IOPV口径(同券商App) '+(iopv>0?'+':'')+iopv.toFixed(2)+'% '+(iopvRecord.live?'实时 '+iopvRecord.time:'@'+iopvRecord.date));
     if(prem!==null)premTitle.push('单位净值口径 '+(prem>0?'+':'')+prem.toFixed(2)+'% @'+(premRecord.nav_date||premRecord.date));
     premTitle.push('IOPV=交易所实时参考净值(当日可得)，NAV=已披露单位净值(T+1~T+2)，两者口径不同');
     
@@ -722,11 +758,11 @@ function renderPremiumTab(){
     const navDate=premRecord?(premRecord.nav_date||premRecord.date):'-';
     const iopvRecord=getLatestIopvRecord(code);
     const iopvStr=iopvRecord?(iopvRecord.value>0?'+':'')+iopvRecord.value.toFixed(4)+'%':'-';
-    const iopvDate=iopvRecord?iopvRecord.date:'-';
+    const iopvDate=iopvRecord?(iopvRecord.live?'实时 '+(iopvRecord.time||''):iopvRecord.date):'-';
     const lastPriceDate=(etf.price&&etf.price.length)?etf.price[etf.price.length-1].date:null;
     const pendingTag=(lastPriceDate&&premRecord&&lastPriceDate>premRecord.date)
       ?' <span style="color:#999;font-size:12px" title="'+lastPriceDate+' 收盘价已取得，但该日单位净值尚未披露，故不出点；净值公布后日更自动补算">待净值</span>':'';
-    trs+=`<tr style="${bg}"><td><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${COLORS[i%COLORS.length]};margin-right:6px"></span>${etf.name}</td><td class="${premiumClass(iopvRecord?iopvRecord.value:null)}">${iopvStr}</td><td>${iopvDate}</td><td class="${premiumClass(prem)}">${latestStr}</td><td>${navDate}${pendingTag}</td><td>${avgStr}</td><td class="pos-val">${maxStr}</td><td class="neg-val">${minStr}</td></tr>`;
+    trs+=`<tr style="${bg}"><td><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${COLORS[i%COLORS.length]};margin-right:6px"></span>${etf.name}</td><td id="liveIopv-${code}" class="${premiumClass(iopvRecord?iopvRecord.value:null)}">${iopvStr}</td><td id="liveIopvDate-${code}">${iopvDate}</td><td class="${premiumClass(prem)}">${latestStr}</td><td>${navDate}${pendingTag}</td><td>${avgStr}</td><td class="pos-val">${maxStr}</td><td class="neg-val">${minStr}</td></tr>`;
   });
   document.getElementById('chartArea').innerHTML=
     renderRangeBtns(currentRange)+
@@ -1202,6 +1238,7 @@ function renderToolsTab() {
 }
 
 </script>
+<script src="live.js"></script>
 <script src="fx.js"></script>
 <script src="portfolio.js"></script>
 </body></html>

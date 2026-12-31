@@ -173,10 +173,23 @@
   }
 
   /* ---------- 计算 ---------- */
+  function livePrice(code) {
+    try {
+      const live = typeof window !== 'undefined' && window.LIVE && typeof window.LIVE.quote === 'function'
+        ? window.LIVE.quote(code) : null;
+      if (live && typeof live.price === 'number' && Number.isFinite(live.price) && live.price > 0) {
+        return live.price;
+      }
+    } catch (_) { /* 实时源异常时回退日更价 */ }
+    return null;
+  }
+
   function computeRow(h, feeSettings) {
     const etf = ALL_ETF[h.code];
     if (!etf) return null;
-    const price = (etf.price && etf.price.length) ? etf.price[etf.price.length - 1].value : null;
+    const live = livePrice(h.code);
+    const price = live != null ? live
+      : (etf.price && etf.price.length) ? etf.price[etf.price.length - 1].value : null;
     const lots = (h.lots || []).filter(l => Number(l.shares) > 0);
     let shares = 0, cost = 0, totalFee = 0;
     lots.forEach(l => {
@@ -374,6 +387,11 @@
       bindHoldingsPanel();
       renderHoldingsTable();
     }
+  }
+
+  function refreshHoldingsLive() {
+    if (EDITING) return;
+    renderHoldingsTable();
   }
 
   /* ---------- 连接卡片 (未连接) ---------- */
@@ -835,6 +853,7 @@
     }
     // 暴露给 index.html 的 switchIndex 调用
     window.renderHoldings = renderHoldings;
+    window.refreshHoldingsLive = refreshHoldingsLive;
   }
 
   // 仅 Node 环境导出 (供单元测试, 浏览器中 module 未定义, 无副作用)
@@ -845,6 +864,7 @@
       FEE_DEFAULTS, ALL_ETF, MARKET_OF, loadHoldings, buyPremiumInfo, optionalPremium,
       holdingsPanelHTML, bindHoldingsPanel, renderHoldingsTable,
       buyFxInfo, optionalFx, normalizeBuyFx, refreshFxDisplay,
+      refreshHoldingsLive,
       setHoldings: function (h) { HOLDINGS = h; },
       getHoldings: function () { return HOLDINGS; },
       isExpanded: function (code) { return EXPANDED.has(code); },
